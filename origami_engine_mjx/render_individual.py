@@ -15,15 +15,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from origami_engine_mjx import (
-    Crease,
-    OrigamiEngine,
-    VIB_AMP_X,
-    VIB_AMP_Z,
-    VIB_FREQ,
-)
+# Import submodules directly (not names from the package root): ``__init__``
+# imports this module, so root-level imports would be circular.
+from origami_engine_mjx.constants import VIB_AMP_X, VIB_AMP_Z, VIB_FREQ
+from origami_engine_mjx.engine import OrigamiEngine
 from origami_engine_mjx.rendering import render_video
 from origami_engine_mjx.serialization import load_creases_from_json
+from origami_engine_mjx.types import Crease
 
 OUTPUT_VIDEO = Path.cwd() / "individual_simulation.mp4"
 OUTPUT_REPORT = Path.cwd() / "render_report.json"
@@ -81,7 +79,9 @@ def render_individual(
         crease_source = crease_source or "built_in_tiny_two_crease_pattern"
     else:
         creases = load_creases_from_json(creases) if isinstance(creases, (str, Path)) else creases
-        crease_source = crease_source or (str(Path(creases).resolve()) if isinstance(creases, (str, Path)) else "provided_creases")
+        crease_source = crease_source or (
+            str(Path(creases).resolve()) if isinstance(creases, (str, Path)) else "provided_creases"
+        )
 
     engine = OrigamiEngine(backend=backend)
 
@@ -184,4 +184,4 @@ def main() -> None:
     print(f"video_exists={response['video_path'].exists()} path={response['video_path']}")
 
 
-__all__ = ["render_individual", "parse_args", "main"]
+__all__ = ["main", "parse_args", "render_individual"]

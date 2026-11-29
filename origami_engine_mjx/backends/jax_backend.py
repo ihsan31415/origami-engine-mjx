@@ -194,6 +194,7 @@ class JaxBackend(SimulationBackend):
                     qvel = qvel.at[table_z_dadr].set(amp_z * w * jnp.cos(w * t_scalar))
                     d = d.replace(qpos=qpos, qvel=qvel)
                 return mjx.step(mjx_model, d)
+
             return fn
 
         if jit:
