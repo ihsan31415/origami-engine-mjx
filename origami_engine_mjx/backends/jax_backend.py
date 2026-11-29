@@ -40,6 +40,13 @@ class JaxBackend(SimulationBackend):
 
     name = "jax"
 
+    def __init__(self) -> None:
+        # Cache jitted step functions across calls of ``run(jit=True)``.
+        # JAX recompiles a freshly-created closure every time, which costs ~12 s
+        # per genome on CPU; reusing one compiled function makes sweeps and GA
+        # loops practical without changing the physics.
+        self._jit_step_cache: dict[tuple, Any] = {}
+
     def is_available(self) -> bool:
         return jax is not None and mjx is not None
 
@@ -163,26 +170,43 @@ class JaxBackend(SimulationBackend):
         # Run the simulation loop.  By default we use a plain Python loop with
         # eager mjx.step (JIT compilation of mjx.step on mesh-contact models is
         # prohibitively slow).  Set jit=True to JIT-compile the step function
-        # (useful for long steady-state runs after warm-up, or on GPU).
+        # (useful for long steady-state runs after warm-up, or on GPU).  The
+        # compiled function is cached across calls because a fresh closure would
+        # be recompiled on every genome, dominating CPU sweeps.
         timestep = float(classic.opt.timestep)
         n_steps = round(duration / timestep)
+        # Fold targets for the driven actuators, as a runtime argument so the
+        # same compiled step function serves every genome in a fixed topology.
+        drive_targets = targets[actuator_hinges]
 
-        def step_fn(d, t_scalar, active):
-            frac = jnp.minimum(t_scalar / fold_duration, 1.0)
-            s = frac * frac * (3.0 - 2.0 * frac)
-            drive = s * targets[actuator_hinges]
-            neutral = d.qpos[actuator_adr]
-            d = d.replace(ctrl=jnp.where(active, drive, neutral))
-            if vibrate:
-                w = 2.0 * jnp.pi * freq_hz
-                qpos = d.qpos.at[table_x_qadr].set(amp_x * jnp.sin(w * t_scalar))
-                qvel = d.qvel.at[table_x_dadr].set(amp_x * w * jnp.cos(w * t_scalar))
-                qpos = qpos.at[table_z_qadr].set(amp_z * jnp.sin(w * t_scalar))
-                qvel = qvel.at[table_z_dadr].set(amp_z * w * jnp.cos(w * t_scalar))
-                d = d.replace(qpos=qpos, qvel=qvel)
-            return mjx.step(mjx_model, d)
+        def _make_step_fn():
+            def fn(d, t_scalar, active, targets_arg):
+                frac = jnp.minimum(t_scalar / fold_duration, 1.0)
+                s = frac * frac * (3.0 - 2.0 * frac)
+                drive = s * targets_arg
+                neutral = d.qpos[actuator_adr]
+                d = d.replace(ctrl=jnp.where(active, drive, neutral))
+                if vibrate:
+                    w = 2.0 * jnp.pi * freq_hz
+                    qpos = d.qpos.at[table_x_qadr].set(amp_x * jnp.sin(w * t_scalar))
+                    qvel = d.qvel.at[table_x_dadr].set(amp_x * w * jnp.cos(w * t_scalar))
+                    qpos = qpos.at[table_z_qadr].set(amp_z * jnp.sin(w * t_scalar))
+                    qvel = qvel.at[table_z_dadr].set(amp_z * w * jnp.cos(w * t_scalar))
+                    d = d.replace(qpos=qpos, qvel=qvel)
+                return mjx.step(mjx_model, d)
+            return fn
 
-        step = jax.jit(step_fn) if jit else step_fn
+        if jit:
+            # Key on everything the closure captures that can change the
+            # compiled computation.  The XML captures geometry/topology; the
+            # scalar/vector params capture vibration and fold schedule.
+            cache_key = (xml, fold_duration, vibrate, amp_x, amp_z, freq_hz)
+            step = self._jit_step_cache.get(cache_key)
+            if step is None:
+                step = jax.jit(_make_step_fn())
+                self._jit_step_cache[cache_key] = step
+        else:
+            step = _make_step_fn()
         record_every = max(1, int(record_every))
         times: list[float] = []
         qpos_hist: list[np.ndarray] = []
@@ -209,7 +233,7 @@ class JaxBackend(SimulationBackend):
             t_scalar = jnp.asarray(t, dtype=jnp.float32)
             if not schedule_static:
                 current_mask = resolve_actuated(actuation_schedule(t), len(hinge_adr))
-            final_data = step(final_data, t_scalar, active_actuators(current_mask))
+            final_data = step(final_data, t_scalar, active_actuators(current_mask), drive_targets)
             if record and ((i + 1) % record_every == 0 or i + 1 == n_steps):
                 capture(final_data, (i + 1) * timestep)
 
@@ -263,6 +287,7 @@ class JaxBackend(SimulationBackend):
         batch_size: int | None = None,
         actuated=None,
         actuation_schedule=None,
+        jit: bool = False,
     ) -> np.ndarray:
         """Evaluate a population of crease patterns sequentially.
 
@@ -288,6 +313,7 @@ class JaxBackend(SimulationBackend):
                     freq_hz=freq_hz,
                     actuated=actuated,
                     actuation_schedule=actuation_schedule,
+                    jit=jit,
                 )
                 delta = result.final_centroid - result.initial_centroid
                 scores.append(float(delta[0]))  # forward along +x

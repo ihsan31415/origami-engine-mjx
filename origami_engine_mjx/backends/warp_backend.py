@@ -116,6 +116,40 @@ _CTRL_STAGES = 400
 _WORLD_OVERHEAD_BYTES = 1 << 20
 
 
+def per_world_targets(
+    infos: list[dict[str, Any]],
+    template_info: dict[str, Any],
+    nworld: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build the per-world fold-drive table used by batched simulation.
+
+    Returns ``(targets_world, act_mask)``:
+
+    * ``targets_world`` has shape ``(nworld, nact)`` and row ``w`` contains the
+      target angles of world ``w`` for each driven actuator.  This is the piece
+      that makes every genome actually influence the physics; broadcasting the
+      template's targets to all worlds would make genomes indistinguishable.
+    * ``act_mask`` has shape ``(nact,)`` and marks driven actuators.
+
+    Pure NumPy so it can be unit-tested without a GPU.
+    """
+    actuator_hinges = np.asarray(template_info["actuator_hinges"], dtype=int).reshape(-1)
+    actuated = np.asarray(template_info["actuated"], dtype=bool).reshape(-1)
+    nact = int(actuator_hinges.size)
+    targets_world = np.zeros((nworld, nact), dtype=np.float32)
+    if nact:
+        for w, wi in enumerate(infos[:nworld]):
+            t = np.asarray(wi["targets"], dtype=np.float32).reshape(-1)
+            act = np.asarray(wi["actuator_hinges"], dtype=int).reshape(-1)
+            if t.size and act.size:
+                sel = np.clip(act, 0, t.size - 1)[:nact]
+                targets_world[w, : sel.size] = t[sel]
+    act_mask = actuated[actuator_hinges] if nact else np.zeros(0, dtype=bool)
+    if act_mask.size != nact:  # defensive: inconsistent metadata
+        act_mask = np.ones(nact, dtype=bool)
+    return targets_world, act_mask
+
+
 # ----------------------------------------------------------------------
 # Small array helpers (Warp arrays have no item assignment)
 # ----------------------------------------------------------------------
@@ -801,6 +835,7 @@ class WarpBackend(SimulationBackend):
         batch_size: int | None = None,
         actuated=None,
         actuation_schedule=None,
+        jit: bool = False,
     ) -> np.ndarray:
         """Score a population in one batched Warp model.
 
@@ -900,6 +935,11 @@ class WarpBackend(SimulationBackend):
         initial_centroids = np.asarray(_to_numpy(batch.data.geom_xpos)[:, batch.paper_mask, :2], dtype=float).mean(
             axis=1
         )
+        # Carry each world's fold angles into the step loop.  Without this the
+        # batched run drives every candidate toward the template's targets, so
+        # genomes are indistinguishable to the physics and the optimizer sees
+        # no fitness gradient.
+        world_infos = [bundle["info"] for bundle in bundles]
         return self._step_batch(
             batch,
             duration=duration,
@@ -909,6 +949,7 @@ class WarpBackend(SimulationBackend):
             amp_z=amp_z,
             freq_hz=freq_hz,
             initial_centroids=initial_centroids,
+            world_infos=world_infos,
         )
 
     def _step_batch(
@@ -922,16 +963,32 @@ class WarpBackend(SimulationBackend):
         amp_z: float,
         freq_hz: float,
         initial_centroids: np.ndarray,
+        world_infos: list[dict[str, Any]] | None = None,
     ) -> np.ndarray:
-        """Drive every world of ``batch`` and return +x centroid displacement."""
+        """Drive every world of ``batch`` and return +x centroid displacement.
+
+        Each world is driven toward its own fold angles.  A batched model only
+        groups candidates that share a geometry/topology, so their hinge layout
+        (``actuator_hinges`` / ``actuator_adr`` / actuation mask) is identical;
+        only ``info["targets"]`` differs.  Building one ``ctrl`` row per world
+        keeps the captured CUDA graph valid (the array shape never changes)
+        while making the simulation sensitive to each genome.
+        """
         data = batch.data
         classic = batch.classic
         info = batch.info
-        targets = np.asarray(info["targets"], dtype=np.float32)
         actuator_hinges = np.asarray(info["actuator_hinges"], dtype=int)
         hinge_adr = batch.hinge_adr
         actuator_adr = hinge_adr[actuator_hinges] if actuator_hinges.size else np.zeros(0, dtype=int)
-        model_mask = np.asarray(info["actuated"], dtype=bool)
+        nworld = int(batch.nworld)
+        nact = int(actuator_hinges.size)
+        nu = int(getattr(classic, "nu", 0) or 0)
+
+        # Per-world target table (nworld, nact).  ``world_infos`` is supplied by
+        # ``_run_batched_worlds``; when absent (e.g. a direct call in tests) we
+        # fall back to the template's targets for compatibility.
+        infos = world_infos if world_infos is not None else [info] * nworld
+        targets_world, act_mask = per_world_targets(infos, info, nworld)
         timestep = float(classic.opt.timestep)
         n_steps = round(duration / timestep)
 
@@ -952,7 +1009,6 @@ class WarpBackend(SimulationBackend):
         # constant ``ctrl`` row, then launches the captured step in a tight
         # loop; the graph reads ``data.ctrl`` on every launch.
         stages = int(min(n_steps, _CTRL_STAGES))
-        nu = int(getattr(classic, "nu", 0) or 0)
         readback = 0.0
         launched = 0.0
         for stage in range(stages):
@@ -962,11 +1018,18 @@ class WarpBackend(SimulationBackend):
             t = start_step * timestep
             frac = min(t / fold_duration, 1.0) if fold_duration > 0 else 1.0
             s = frac * frac * (3.0 - 2.0 * frac)
-            if actuator_hinges.size:
-                drive = s * targets[actuator_hinges]
-                neutral = _to_numpy(data.qpos)[:, actuator_adr] if actuator_adr.size else np.zeros((batch.nworld, 0))
-                ctrl = np.where(model_mask[None, :], drive[None, :], neutral).astype(np.float32)
-                _assign(data.ctrl, np.broadcast_to(ctrl, (batch.nworld, nu)))
+            if nact:
+                # (nworld, nact) — one drive row per candidate, not one
+                # broadcast row copied from the template.
+                drive = s * targets_world
+                neutral = _to_numpy(data.qpos)[:, actuator_adr] if actuator_adr.size else np.zeros((nworld, 0))
+                ctrl = np.where(act_mask[None, :], drive, neutral).astype(np.float32)
+                # Pad/trim to ``nu`` in case the model has unused actuators.
+                if ctrl.shape[1] < nu:
+                    ctrl = np.pad(ctrl, ((0, 0), (0, nu - ctrl.shape[1])))
+                elif ctrl.shape[1] > nu:
+                    ctrl = ctrl[:, :nu]
+                _assign(data.ctrl, np.ascontiguousarray(ctrl))
             readback += time.perf_counter() - t0
             t0 = time.perf_counter()
             for _ in range(end_step - start_step):

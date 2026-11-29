@@ -267,6 +267,7 @@ class OrigamiEvaluator:
         movement_weight: float = 1.0,
         movement_scale: float = 1.0,
         actuated=None,
+        jit: bool = False,
     ) -> None:
         if error_policy not in {"penalty", "raise"}:
             raise ValueError("error_policy must be 'penalty' or 'raise'")
@@ -287,6 +288,10 @@ class OrigamiEvaluator:
         self.return_descriptors = bool(return_descriptors)
         self.use_cache = bool(use_cache)
         self.actuated = actuated
+        # JIT the JAX step function (cached across genomes by the backend).
+        # Speeds up CPU sweeps by ~100x after the first compilation; ignored by
+        # the Warp backend, which uses captured CUDA graphs.
+        self.jit = bool(jit)
         if penalty is None:
             penalty = -1e6
         self.penalty = float(penalty)
@@ -380,6 +385,7 @@ class OrigamiEvaluator:
             amp_z=self.amp_z,
             freq_hz=self.freq_hz,
             actuated=self.actuated,
+            jit=self.jit,
         )
         movement = float(compute_forward_displacement(result, trajectory=self.trajectory))
         report = fold_report(result)
@@ -606,6 +612,7 @@ class OrigamiEvaluator:
                     fold_weight=self.weights.fold,
                     movement_weight=self.weights.movement,
                     movement_scale=self.weights.movement_scale,
+                    jit=self.jit,
                 ).scores
             except Exception as exc:
                 # Keep the fast path consistent with the structured path: a
