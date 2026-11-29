@@ -1,0 +1,36 @@
+# CPU-first GA debugging + per-generation video output.
+# Verified on Python 3.14 (Linux). Install:
+#   python3 -m venv venv
+#   source venv/bin/activate
+#   python -m pip install -r requirements-debug.txt
+#   python -m pip install -e . --no-deps
+# Then:
+#   python -u debug_cpu_ga.py
+#   python -u debug_cpu_ga_video.py
+
+# --- core simulator (project dependencies) ---
+jsonschema>=4.18
+matplotlib>=3.7
+mujoco>=4.0.1
+numpy>=1.24
+shapely>=2.0
+pillow>=12.0
+
+# --- JAX / MJX CPU backend (no CUDA, no Warp) ---
+jax==0.12.1
+jaxlib==0.12.1
+mujoco-mjx==4.0.1
+
+# --- debug harness / tests ---
+pytest>=9.0
+
+# --- optimizer libraries used by the reference notebooks (06 / 02) ---
+evosax==0.3.2
+flax==0.12.12
+optax==0.2.9
+cma>=3.3
+pymoo>=0.6
+nevergrad>=1.0
+
+# --- video encoding fallback when /usr/bin/ffmpeg is unavailable ---
+imageio-ffmpeg>=0.5

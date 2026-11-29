@@ -224,3 +224,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# CPU-first GA debug harness output
+debug_ga_output/
+
+# debug video output
+debug_ga_videos/
+
+# render_individual CLI generated artifacts
+individual_simulation.mp4
+individual_simulation.camera.json
+render_report.json

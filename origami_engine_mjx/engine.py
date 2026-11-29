@@ -92,6 +92,7 @@ class OrigamiEngine:
         record_every: int = 1,
         actuated=None,
         actuation_schedule=None,
+        jit: bool = False,
     ) -> SimulationResult:
         """Run a single origami fold simulation.
 
@@ -122,6 +123,7 @@ class OrigamiEngine:
             record_every=record_every,  # type: ignore[call-arg]
             actuated=actuated,  # type: ignore[call-arg]
             actuation_schedule=actuation_schedule,  # type: ignore[call-arg]
+            jit=jit,  # type: ignore[call-arg]
         )
 
     def evaluate(
@@ -204,6 +206,7 @@ class OrigamiEngine:
         fold_weight: float = 0.0,
         movement_weight: float = 1.0,
         movement_scale: float = 1.0,
+        jit: bool = False,
     ) -> PopulationResult:
         """Evaluate a population of crease patterns.
 
@@ -242,6 +245,7 @@ class OrigamiEngine:
                 fold_weight=fold_weight,
                 movement_weight=movement_weight,
                 movement_scale=movement_scale,
+                jit=jit,
             )
         else:
             scores = self._backend.run_batch(
@@ -255,6 +259,7 @@ class OrigamiEngine:
                 batch_size=batch_size,
                 actuated=actuated,  # type: ignore[call-arg]
                 actuation_schedule=actuation_schedule,  # type: ignore[call-arg]
+                jit=jit,  # type: ignore[call-arg]
             )
             movement_scores = np.asarray(scores, dtype=float)
             fold_scores = np.full(len(population), np.nan)
@@ -283,6 +288,7 @@ class OrigamiEngine:
         fold_weight: float,
         movement_weight: float,
         movement_scale: float,
+        jit: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Per-individual blend of movement and hinge-target scores.
 
@@ -307,6 +313,7 @@ class OrigamiEngine:
                     freq_hz=freq_hz,
                     actuated=actuated,
                     actuation_schedule=actuation_schedule,
+                    jit=jit,
                 )
                 breakdown = blend_fitness(
                     result,

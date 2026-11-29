@@ -46,6 +46,7 @@ __all__ = [
     "deduplicate",
     "diversity_filter",
     "export_creases_dir",
+    "filter_valid",
     "gaussian_population",
     "interpolate",
     "jitter",
@@ -382,6 +383,87 @@ def deduplicate(genomes, space: Space | None = None, ndigits: int = 9) -> tuple[
         seen.add(key)
         keep.append(i)
     return X[keep], np.asarray(keep, dtype=int)
+
+
+def filter_valid(
+    genomes,
+    space: Space,
+    rng=None,
+    *,
+    max_tries: int = 100,
+    return_reasons: bool = False,
+):
+    """Replace genomes whose decoded pattern cannot tile the sheet.
+
+    Optimizers sample in ``R^dim`` (usually clipped to the space bounds) but
+    clipping alone does **not** guarantee a geometrically valid crease pattern:
+    a mutated endpoint can make faces overlap or leave the sheet open.  Such a
+    genome makes the simulator fail before it can produce a score, which is the
+    usual cause of a generation where most individuals report ``invalid``.
+
+    This helper keeps valid genomes intact and resamples invalid ones by
+    rejection sampling around the nearest valid genome in the batch (falling
+    back to the space's base vector).  It never fabricates fitness — the
+    replacement is a real, valid genome that will be simulated normally.
+
+    Parameters
+    ----------
+    genomes : (N, dim) array-like
+        Candidate genomes, e.g. the output of an optimizer's ``ask``.
+    space : SearchSpace | DesignSpace
+        Used for :meth:`is_valid`, :meth:`validity_reason` and sampling.
+    rng : int | Generator | None
+        Random source for replacement draws.
+    max_tries : int
+        Draw budget per invalid slot before falling back to the base vector.
+    return_reasons : bool
+        When ``True`` return ``(genomes, rejected, reasons)`` where ``rejected``
+        is the list of replaced indices and ``reasons`` maps each such index to
+        the space's human-readable rejection reason.
+
+    Returns
+    -------
+    numpy.ndarray  (or tuple when ``return_reasons=True``)
+        Genomes with every slot valid (when the space is feasible).
+    """
+    X = np.atleast_2d(np.asarray(genomes, dtype=float)).copy()
+    g = _as_rng(rng)
+    rejected: list[int] = []
+    reasons: dict[int, str] = {}
+    has_reason = hasattr(space, "validity_reason")
+    base = _space_base(space)
+
+    valid_mask = np.asarray(
+        [np.isfinite(row).all() and bool(space.is_valid(row)) for row in X], dtype=bool
+    )
+    for i in range(X.shape[0]):
+        if valid_mask[i]:
+            continue
+        rejected.append(i)
+        if not np.isfinite(X[i]).all():
+            reasons[i] = "non-finite genome entries (angle or coordinate is NaN/inf)"
+        elif has_reason:
+            reasons[i] = space.validity_reason(X[i])
+        # Resample around the closest valid genome in the batch, clipped into
+        # bounds.  ``jitter`` keeps the replacement close to the rejected
+        # individual's neighbourhood instead of jumping to a random corner.
+        anchor = base
+        if valid_mask.any():
+            other = X[valid_mask]
+            d = np.linalg.norm(other - X[i], axis=1)
+            anchor = other[int(np.argmin(d))]
+        replacement = None
+        for _ in range(int(max_tries)):
+            cand = jitter(anchor, sigma=0.25, space=space, rng=g, normalized=True)
+            if bool(space.is_valid(cand)):
+                replacement = cand
+                break
+        if replacement is None:
+            replacement = base
+        X[i] = replacement
+    if return_reasons:
+        return X, rejected, reasons
+    return X
 
 
 def diversity_filter(genomes, k: int, space: Space | None = None, rng=None) -> np.ndarray:

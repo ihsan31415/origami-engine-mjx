@@ -69,6 +69,7 @@ class SimulationBackend(ABC):
         batch_size: int | None = None,
         actuated=None,
         actuation_schedule=None,
+        jit: bool = False,
     ) -> np.ndarray:
         """Run a batch of crease patterns and return fitness scores.
 

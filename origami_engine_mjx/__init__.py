@@ -46,6 +46,7 @@ from .patterns import (
 from .plotting import plot_pattern
 from .serialization import CREASE_SCHEMA, load_creases_from_json, normalize_creases, save_creases_to_json
 from .types import BackendName, Crease, Pattern, PopulationResult, SimulationResult
+from .render_individual import render_individual
 
 try:  # the installed distribution is authoritative ...
     from importlib.metadata import version as _dist_version
@@ -92,5 +93,6 @@ __all__ = [
     "plot_pattern",
     "reference_miura_legacy_creases",
     "reference_miura_render_creases",
+    "render_individual",
     "save_creases_to_json",
 ]
