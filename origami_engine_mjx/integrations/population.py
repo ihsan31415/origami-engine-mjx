@@ -430,20 +430,18 @@ def filter_valid(
     g = _as_rng(rng)
     rejected: list[int] = []
     reasons: dict[int, str] = {}
-    has_reason = hasattr(space, "validity_reason")
+    reason_fn = getattr(space, "validity_reason", None)
     base = _space_base(space)
 
-    valid_mask = np.asarray(
-        [np.isfinite(row).all() and bool(space.is_valid(row)) for row in X], dtype=bool
-    )
+    valid_mask = np.asarray([np.isfinite(row).all() and bool(space.is_valid(row)) for row in X], dtype=bool)
     for i in range(X.shape[0]):
         if valid_mask[i]:
             continue
         rejected.append(i)
         if not np.isfinite(X[i]).all():
             reasons[i] = "non-finite genome entries (angle or coordinate is NaN/inf)"
-        elif has_reason:
-            reasons[i] = space.validity_reason(X[i])
+        elif callable(reason_fn):
+            reasons[i] = str(reason_fn(X[i]))
         # Resample around the closest valid genome in the batch, clipped into
         # bounds.  ``jitter`` keeps the replacement close to the rejected
         # individual's neighbourhood instead of jumping to a random corner.
